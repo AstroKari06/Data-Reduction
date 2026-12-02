@@ -59,6 +59,7 @@ for label, filename in dark_files.items():
     )
 
 plt.yscale("log")
+plt.xlim(0, 2000)
 plt.xlabel("Pixel value [ADU]")
 plt.ylabel("Number of pixels")
 plt.title("Master Dark Histogram at Different Temperatures and Exposure Times")
