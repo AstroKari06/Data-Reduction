@@ -10,7 +10,7 @@ fits_files = chain(
     folder.glob("*.fit"),
     folder.glob("*.fits"),
     folder.glob("*.fts")
-) #sety od razu usuwają duplikaty, więc nie trzeba się martwić o powtarzające się pliki.
+) 
 
 images = []
 
@@ -30,7 +30,7 @@ if not images:
 if not all(img.shape == images[0].shape for img in images):
     raise ValueError("FITS images have different dimensions.")
 
-average_image = np.mean(images, axis=0) #axis mówi o tym, wzdłuż której osi ma być obliczana średnia. W tym przypadku axis=0 oznacza, że średnia jest obliczana wzdłuż pierwszej osi (czyli dla każdego piksela w obrazie).
+average_image = np.mean(images, axis=0) 
 
 print("Average image shape:", average_image.shape)
 
