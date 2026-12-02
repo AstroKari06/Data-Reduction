@@ -4,54 +4,71 @@ from pathlib import Path
 from matplotlib import pyplot as plt
 from itertools import chain
 
-folder = Path(r"/mnt/c/Data/Flat/FLAT")
+folder = Path(r"/mnt/c/Data/Flat/DARK")
 
 fits_files = chain(
     folder.glob("*.fit"),
     folder.glob("*.fits"),
     folder.glob("*.fts")
-) 
+)
 
-output_path = folder / "master_lat.fits"
-image_count = 0
-average_image = None
+sums = {}
+image_counts = {}
 
 for filename in fits_files:
-    if filename == output_path:
-        continue
 
     with fits.open(filename) as hdul:
         data = hdul[0].data
+        header = hdul[0].header
 
         if data is None:
             continue
 
-        if average_image is None:
-            average_image = np.zeros(data.shape, dtype=np.float64)
-        elif data.shape != average_image.shape:
-            raise ValueError("FITS images have different dimensions.")
+        filter_name = header.get("FILTER")
 
-        np.add(average_image, data, out=average_image)
-        image_count += 1
-        print(f"Loaded: {filename.name}")
+        if filter_name is None:
+            print(f"Skipped: {filename.name} | No filter information")
+            continue
 
-print(f"Total images loaded: {image_count}")
+        if filter_name not in sums:
+            sums[filter_name] = np.zeros(data.shape, dtype=np.float64)
+            image_counts[filter_name] = 0
 
-if image_count == 0:
-    raise ValueError("No FITS images found in the folder.")
+        if data.shape != sums[filter_name].shape:
+            raise ValueError(
+                f"FITS images for filter {filter_name} have different dimensions."
+            )
 
-average_image /= image_count
+        np.add(
+            sums[filter_name],
+            data,
+            out=sums[filter_name]
+        )
 
-print("Average image shape:", average_image.shape)
+        image_counts[filter_name] += 1
 
-fits.writeto(
-    output_path,
-    average_image,
-    overwrite=True
-)
+        print(
+            f"Loaded: {filename.name} | "
+            f"Filter: {filter_name}"
+        )
 
-print(f"Saved average image to: {output_path}")
+for filter_name in sums:
 
-plt.imshow(average_image, cmap='gray')
-plt.title('Average Dark Image')
-plt.show()
+    average_image = sums[filter_name] / image_counts[filter_name]
+
+    output_path = folder / f"master_dark_{filter_name}.fits"
+
+    fits.writeto(
+        output_path,
+        average_image,
+        overwrite=True
+    )
+
+    print(f"\nFilter: {filter_name}")
+    print(f"Images used: {image_counts[filter_name]}")
+    print(f"Average image shape: {average_image.shape}")
+    print(f"Saved: {output_path}")
+
+    plt.imshow(average_image, cmap="gray")
+    plt.title(f"Master Flat - {filter_name}")
+    plt.show()
