@@ -4,7 +4,7 @@ from pathlib import Path
 from matplotlib import pyplot as plt
 from itertools import chain
 
-folder = Path(r"/mnt/c/Data/Flat/DARK")
+folder = Path(r"/mnt/c/Data/Given_data/BIAS")
 
 fits_files = chain(
     folder.glob("*.fit"),
@@ -56,7 +56,7 @@ for filter_name in sums:
 
     average_image = sums[filter_name] / image_counts[filter_name]
 
-    output_path = folder / f"master_dark_{filter_name}.fits"
+    output_path = folder / f"master_bias_{filter_name}.fits"
 
     fits.writeto(
         output_path,
