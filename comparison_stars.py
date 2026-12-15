@@ -13,28 +13,42 @@ data_folder = Path("/mnt/c/Data")
 input_folder = data_folder / "Reduced"
 output_folder = data_folder / "Photometry_Output"
 
-output_folder.mkdir(parents=True, exist_ok=True)
+output_folder.mkdir(
+    parents=True,
+    exist_ok=True
+)
 
 cutout_folder = output_folder / "Cutouts"
-cutout_folder.mkdir(parents=True, exist_ok=True)
 
-# Size of the saved star cutouts
-# Example: 50 means 50 x 50 pixels
-cutout_size = 50
+cutout_folder.mkdir(
+    parents=True,
+    exist_ok=True
+)
 
 
 # ============================================================
-# STAR POSITIONS
+# TARGET
+# ============================================================
+
+target_name = "TOI-4791b"
+
+
+# ============================================================
+# INITIAL STAR POSITIONS
+#
+# These are approximate positions in the FIRST image.
+# The code will calculate a more precise centroid and then
+# track the stars through the remaining images.
 # ============================================================
 
 stars = {
     "TOI-4791b": {
-        "x": 3170,
-        "y": 2087
+        "x": 3170.0,
+        "y": 2087.0
     },
 
     "Comparison_1": {
-        "x": 4788,
+        "x": 4788.0,
         "y": 2489.89
     },
 
@@ -43,6 +57,24 @@ stars = {
         "y": 1199.44
     }
 }
+
+
+# ============================================================
+# STAR TRACKING SETTINGS
+# ============================================================
+
+# Size of the region searched around the previous position.
+# Example: 25 means a 25 x 25 pixel search region.
+search_size = 25
+
+
+# Size of the region used for calculating the centroid.
+# This should be large enough to contain the star.
+centroid_size = 15
+
+
+# Minimum number of valid pixels required.
+minimum_pixels = 5
 
 
 # ============================================================
@@ -61,34 +93,44 @@ background_outer_radius = 18.0
 
 
 # ============================================================
-# FIND THE SPECIFIC IMAGE
+# CUTOUT SETTINGS
 # ============================================================
 
-filename = input_folder / (
-    "reduced_2025-11-13_03-43-42_TOI-4791b_R_120.00s_1x1_0_0000.fits"
+cutout_size = 50
+
+
+# ============================================================
+# FIND REDUCED TOI-4791b IMAGES
+# ============================================================
+
+image_files = sorted(
+    file
+    for file in input_folder.glob("*.fits")
+    if file.is_file()
+    and target_name in file.name
 )
 
-if not filename.exists():
+
+if len(image_files) == 0:
 
     raise FileNotFoundError(
-        f"File not found:\n{filename}"
+        f"No reduced FITS images containing "
+        f"{target_name} were found in:\n"
+        f"{input_folder}"
     )
-
-image_files = [filename]
 
 
 # ============================================================
 # INFORMATION
 # ============================================================
 
-print("=" * 60)
-print("APERTURE PHOTOMETRY")
-print("=" * 60)
+print("=" * 70)
+print("STAR TRACKING AND APERTURE PHOTOMETRY")
+print("=" * 70)
 
 print()
 
-print("Using exactly one image:")
-print(f"  {filename.name}")
+print(f"Target: {target_name}")
 
 print()
 
@@ -102,54 +144,267 @@ print(f"  {output_folder}")
 
 print()
 
-print("Cutout folder:")
-print(f"  {cutout_folder}")
+print(
+    f"Found {len(image_files)} reduced "
+    f"{target_name} images."
+)
 
 print()
 
-print(f"Number of images: {len(image_files)}")
+print("Images:")
+
+for file in image_files:
+
+    print(
+        f"  {file.name}"
+    )
 
 print()
 
 
 # ============================================================
-# STAR POSITIONS
+# INITIAL POSITIONS
 # ============================================================
 
-print("-" * 60)
-print("STAR POSITIONS")
-print("-" * 60)
+print("-" * 70)
+print("INITIAL STAR POSITIONS")
+print("-" * 70)
 
 for star_name, position in stars.items():
 
     print(
         f"{star_name}: "
-        f"x={position['x']}, "
-        f"y={position['y']}"
+        f"x={position['x']:.2f}, "
+        f"y={position['y']:.2f}"
     )
-
-print()
-
-print(f"Aperture radius: {aperture_radius} pixels")
-
-print(
-    f"Background annulus: "
-    f"{background_inner_radius} - "
-    f"{background_outer_radius} pixels"
-)
-
-print()
-
-print(
-    f"Cutout size: "
-    f"{cutout_size} x {cutout_size} pixels"
-)
 
 print()
 
 
 # ============================================================
-# MEASURE STAR
+# FIND STAR CENTROID
+# ============================================================
+
+def find_centroid(
+    data,
+    x,
+    y,
+    search_size,
+    centroid_size
+):
+
+    height, width = data.shape
+
+    half_search = search_size // 2
+
+    # --------------------------------------------------------
+    # Search region
+    # --------------------------------------------------------
+
+    x_min = max(
+        0,
+        int(round(x)) - half_search
+    )
+
+    x_max = min(
+        width,
+        int(round(x)) + half_search + 1
+    )
+
+    y_min = max(
+        0,
+        int(round(y)) - half_search
+    )
+
+    y_max = min(
+        height,
+        int(round(y)) + half_search + 1
+    )
+
+
+    search_data = data[
+        y_min:y_max,
+        x_min:x_max
+    ]
+
+
+    if search_data.size == 0:
+
+        raise ValueError(
+            "Search region is empty."
+        )
+
+
+    # --------------------------------------------------------
+    # Remove invalid values
+    # --------------------------------------------------------
+
+    valid = np.isfinite(search_data)
+
+    if np.sum(valid) < minimum_pixels:
+
+        raise ValueError(
+            "Not enough valid pixels in search region."
+        )
+
+
+    # --------------------------------------------------------
+    # Estimate local background
+    #
+    # Use the median of the search region.
+    # --------------------------------------------------------
+
+    background = np.median(
+        search_data[valid]
+    )
+
+
+    # --------------------------------------------------------
+    # Subtract background
+    # --------------------------------------------------------
+
+    signal = (
+        search_data - background
+    )
+
+
+    signal[~valid] = 0
+
+
+    # Negative values cannot contribute to the centroid.
+    signal[signal < 0] = 0
+
+
+    # --------------------------------------------------------
+    # Find brightest pixel
+    # --------------------------------------------------------
+
+    brightest_index = np.unravel_index(
+        np.argmax(signal),
+        signal.shape
+    )
+
+    brightest_y = (
+        y_min + brightest_index[0]
+    )
+
+    brightest_x = (
+        x_min + brightest_index[1]
+    )
+
+
+    # --------------------------------------------------------
+    # Smaller region around brightest pixel
+    # --------------------------------------------------------
+
+    half_centroid = centroid_size // 2
+
+    cx_min = max(
+        0,
+        brightest_x - half_centroid
+    )
+
+    cx_max = min(
+        width,
+        brightest_x + half_centroid + 1
+    )
+
+    cy_min = max(
+        0,
+        brightest_y - half_centroid
+    )
+
+    cy_max = min(
+        height,
+        brightest_y + half_centroid + 1
+    )
+
+
+    centroid_data = data[
+        cy_min:cy_max,
+        cx_min:cx_max
+    ]
+
+
+    # --------------------------------------------------------
+    # Calculate local background again
+    # --------------------------------------------------------
+
+    valid = np.isfinite(
+        centroid_data
+    )
+
+    if np.sum(valid) < minimum_pixels:
+
+        raise ValueError(
+            "Not enough valid pixels around star."
+        )
+
+
+    local_background = np.median(
+        centroid_data[valid]
+    )
+
+
+    signal = (
+        centroid_data
+        - local_background
+    )
+
+    signal[~valid] = 0
+
+    signal[signal < 0] = 0
+
+
+    total_signal = np.sum(
+        signal
+    )
+
+
+    if total_signal <= 0:
+
+        raise ValueError(
+            "No positive stellar signal found."
+        )
+
+
+    # --------------------------------------------------------
+    # Coordinate grid
+    # --------------------------------------------------------
+
+    yy, xx = np.mgrid[
+        cy_min:cy_max,
+        cx_min:cx_max
+    ]
+
+
+    # --------------------------------------------------------
+    # Weighted centroid
+    # --------------------------------------------------------
+
+    centroid_x = (
+        np.sum(
+            xx * signal
+        )
+        / total_signal
+    )
+
+    centroid_y = (
+        np.sum(
+            yy * signal
+        )
+        / total_signal
+    )
+
+
+    return (
+        centroid_x,
+        centroid_y
+    )
+
+
+# ============================================================
+# MEASURE STAR FLUX
 # ============================================================
 
 def measure_star(
@@ -165,32 +420,48 @@ def measure_star(
 
 
     # --------------------------------------------------------
-    # Define region around the star
+    # Region containing aperture + background annulus
     # --------------------------------------------------------
 
     y_min = max(
         0,
-        int(np.floor(y - background_outer_radius))
+        int(
+            np.floor(
+                y - background_outer_radius
+            )
+        )
     )
 
     y_max = min(
         height,
-        int(np.ceil(y + background_outer_radius + 1))
+        int(
+            np.ceil(
+                y + background_outer_radius + 1
+            )
+        )
     )
 
     x_min = max(
         0,
-        int(np.floor(x - background_outer_radius))
+        int(
+            np.floor(
+                x - background_outer_radius
+            )
+        )
     )
 
     x_max = min(
         width,
-        int(np.ceil(x + background_outer_radius + 1))
+        int(
+            np.ceil(
+                x + background_outer_radius + 1
+            )
+        )
     )
 
 
     # --------------------------------------------------------
-    # Create coordinate grid
+    # Coordinate grid
     # --------------------------------------------------------
 
     yy, xx = np.mgrid[
@@ -200,7 +471,8 @@ def measure_star(
 
 
     distances = np.sqrt(
-        (xx - x) ** 2 +
+        (xx - x) ** 2
+        +
         (yy - y) ** 2
     )
 
@@ -225,23 +497,23 @@ def measure_star(
     )
 
 
-    # --------------------------------------------------------
-    # Extract pixels
-    # --------------------------------------------------------
-
-    aperture_pixels = data[
+    image_region = data[
         y_min:y_max,
         x_min:x_max
-    ][aperture_mask]
+    ]
 
-    background_pixels = data[
-        y_min:y_max,
-        x_min:x_max
-    ][background_mask]
+
+    aperture_pixels = (
+        image_region[aperture_mask]
+    )
+
+    background_pixels = (
+        image_region[background_mask]
+    )
 
 
     # --------------------------------------------------------
-    # Remove invalid values
+    # Remove NaN / infinite values
     # --------------------------------------------------------
 
     aperture_pixels = aperture_pixels[
@@ -252,10 +524,6 @@ def measure_star(
         np.isfinite(background_pixels)
     ]
 
-
-    # --------------------------------------------------------
-    # Check pixels
-    # --------------------------------------------------------
 
     if len(aperture_pixels) == 0:
 
@@ -272,7 +540,7 @@ def measure_star(
 
 
     # --------------------------------------------------------
-    # Background level
+    # Background
     # --------------------------------------------------------
 
     background_median = np.median(
@@ -281,7 +549,7 @@ def measure_star(
 
 
     # --------------------------------------------------------
-    # Raw aperture flux
+    # Raw flux
     # --------------------------------------------------------
 
     raw_flux = np.sum(
@@ -295,17 +563,19 @@ def measure_star(
 
     background_flux = (
         background_median
-        * len(aperture_pixels)
+        *
+        len(aperture_pixels)
     )
 
 
     # --------------------------------------------------------
-    # Background-corrected flux
+    # Corrected flux
     # --------------------------------------------------------
 
     corrected_flux = (
         raw_flux
-        - background_flux
+        -
+        background_flux
     )
 
 
@@ -331,17 +601,23 @@ def save_star_cutout(
 ):
 
     # --------------------------------------------------------
-    # Determine center of cutout
+    # Center
     # --------------------------------------------------------
 
-    x_center = int(round(x))
-    y_center = int(round(y))
+    x_center = int(
+        round(x)
+    )
+
+    y_center = int(
+        round(y)
+    )
+
 
     half_size = cutout_size // 2
 
 
     # --------------------------------------------------------
-    # Determine cutout boundaries
+    # Boundaries
     # --------------------------------------------------------
 
     x_min = max(
@@ -376,24 +652,20 @@ def save_star_cutout(
 
 
     # --------------------------------------------------------
-    # Copy original header
+    # Header
     # --------------------------------------------------------
 
     cutout_header = header.copy()
 
 
-    # --------------------------------------------------------
-    # Add information about the cutout
-    # --------------------------------------------------------
-
     cutout_header["STARX"] = (
         x,
-        "X position of star in original image"
+        "Star X position in original image"
     )
 
     cutout_header["STARY"] = (
         y,
-        "Y position of star in original image"
+        "Star Y position in original image"
     )
 
     cutout_header["XMIN"] = (
@@ -406,14 +678,9 @@ def save_star_cutout(
         "Y coordinate of cutout origin"
     )
 
-    cutout_header["CUTSIZE"] = (
-        cutout_size,
-        "Requested cutout size in pixels"
-    )
-
 
     # --------------------------------------------------------
-    # Create folder for this star
+    # Star folder
     # --------------------------------------------------------
 
     star_folder = (
@@ -428,17 +695,25 @@ def save_star_cutout(
 
 
     # --------------------------------------------------------
-    # Output filename
+    # Create unique filename
     # --------------------------------------------------------
+
+    base_name = filename.name
+
+    if base_name.lower().endswith(".fits"):
+
+        base_name = base_name[:-5]
+
 
     output_file = (
-    star_folder
-    / f"{star_name}_cutout.fits"
-)
+        star_folder
+        /
+        f"{star_name}_{base_name}_cutout.fits"
+    )
 
 
     # --------------------------------------------------------
-    # Save FITS cutout
+    # Save
     # --------------------------------------------------------
 
     fits.writeto(
@@ -450,7 +725,8 @@ def save_star_cutout(
 
 
     print(
-        f"  Saved cutout: {output_file}"
+        f"    Cutout saved: "
+        f"{output_file.name}"
     )
 
 
@@ -461,8 +737,10 @@ def save_star_cutout(
 results = {
     star_name: {
         "image": [],
-        "flux": [],
+        "x": [],
+        "y": [],
         "raw_flux": [],
+        "flux": [],
         "background": [],
         "n_pixels": []
     }
@@ -471,7 +749,20 @@ results = {
 
 
 # ============================================================
-# PROCESS IMAGE
+# CURRENT STAR POSITIONS
+# ============================================================
+
+current_positions = {
+    star_name: (
+        position["x"],
+        position["y"]
+    )
+    for star_name, position in stars.items()
+}
+
+
+# ============================================================
+# PROCESS ALL IMAGES
 # ============================================================
 
 for image_number, filename in enumerate(
@@ -479,23 +770,24 @@ for image_number, filename in enumerate(
     start=1
 ):
 
-    print("=" * 60)
+    print()
+    print("=" * 70)
 
     print(
         f"IMAGE {image_number}/{len(image_files)}"
     )
 
-    print("=" * 60)
+    print("=" * 70)
 
-    print()
-
-    print(filename.name)
+    print(
+        filename.name
+    )
 
     print()
 
 
     # --------------------------------------------------------
-    # Read FITS
+    # Read image
     # --------------------------------------------------------
 
     try:
@@ -508,19 +800,17 @@ for image_number, filename in enumerate(
     except Exception as error:
 
         print(
-            f"ERROR reading {filename.name}: {error}"
+            f"ERROR reading image: {error}"
         )
 
         continue
 
 
-    # --------------------------------------------------------
-    # Check image data
-    # --------------------------------------------------------
-
     if data is None:
 
-        print("No image data.")
+        print(
+            "ERROR: image contains no data."
+        )
 
         continue
 
@@ -532,24 +822,115 @@ for image_number, filename in enumerate(
 
 
     # ========================================================
-    # SAVE STAR CUTOUTS
+    # FIND STAR POSITIONS
     # ========================================================
 
-    print("-" * 60)
-    print("SAVING STAR CUTOUTS")
-    print("-" * 60)
+    print("-" * 70)
+    print("FINDING STAR POSITIONS")
+    print("-" * 70)
 
     print()
 
-    for star_name, position in stars.items():
+
+    for star_name in stars:
+
+        old_x, old_y = (
+            current_positions[star_name]
+        )
+
+
+        try:
+
+            new_x, new_y = find_centroid(
+                data,
+                old_x,
+                old_y,
+                search_size,
+                centroid_size
+            )
+
+
+            # ------------------------------------------------
+            # Distance moved
+            # ------------------------------------------------
+
+            movement = np.sqrt(
+                (new_x - old_x) ** 2
+                +
+                (new_y - old_y) ** 2
+            )
+
+
+            # ------------------------------------------------
+            # Update position
+            # ------------------------------------------------
+
+            current_positions[star_name] = (
+                new_x,
+                new_y
+            )
+
+
+            print(
+                f"{star_name}:"
+            )
+
+            print(
+                f"    Previous: "
+                f"x={old_x:.3f}, "
+                f"y={old_y:.3f}"
+            )
+
+            print(
+                f"    New:      "
+                f"x={new_x:.3f}, "
+                f"y={new_y:.3f}"
+            )
+
+            print(
+                f"    Movement: "
+                f"{movement:.3f} pixels"
+            )
+
+
+        except Exception as error:
+
+            print(
+                f"    ERROR tracking "
+                f"{star_name}: {error}"
+            )
+
+            continue
+
+
+    print()
+
+
+    # ========================================================
+    # SAVE CUTOUTS
+    # ========================================================
+
+    print("-" * 70)
+    print("SAVING STAR CUTOUTS")
+    print("-" * 70)
+
+    print()
+
+
+    for star_name in stars:
+
+        x, y = (
+            current_positions[star_name]
+        )
+
 
         try:
 
             save_star_cutout(
                 data,
                 header,
-                position["x"],
-                position["y"],
+                x,
+                y,
                 star_name,
                 filename
             )
@@ -557,24 +938,32 @@ for image_number, filename in enumerate(
         except Exception as error:
 
             print(
-                f"ERROR saving cutout for "
-                f"{star_name}: {error}"
+                f"    ERROR saving "
+                f"{star_name} cutout: "
+                f"{error}"
             )
 
+
     print()
 
 
     # ========================================================
-    # MEASURE STARS
+    # MEASURE FLUX
     # ========================================================
 
-    print("-" * 60)
-    print("MEASURING STARS")
-    print("-" * 60)
+    print("-" * 70)
+    print("MEASURING STAR FLUX")
+    print("-" * 70)
 
     print()
 
-    for star_name, position in stars.items():
+
+    for star_name in stars:
+
+        x, y = (
+            current_positions[star_name]
+        )
+
 
         try:
 
@@ -585,18 +974,19 @@ for image_number, filename in enumerate(
                 n_pixels
             ) = measure_star(
                 data,
-                position["x"],
-                position["y"],
+                x,
+                y,
                 aperture_radius,
                 background_inner_radius,
                 background_outer_radius
             )
 
+
         except Exception as error:
 
             print(
-                f"ERROR measuring {star_name}: "
-                f"{error}"
+                f"    ERROR measuring "
+                f"{star_name}: {error}"
             )
 
             continue
@@ -608,6 +998,14 @@ for image_number, filename in enumerate(
 
         results[star_name]["image"].append(
             filename.name
+        )
+
+        results[star_name]["x"].append(
+            x
+        )
+
+        results[star_name]["y"].append(
+            y
         )
 
         results[star_name]["raw_flux"].append(
@@ -628,28 +1026,52 @@ for image_number, filename in enumerate(
 
 
         # ----------------------------------------------------
-        # Print results
+        # Print measurements
         # ----------------------------------------------------
 
         print(
-            f"{star_name}: "
-            f"raw={raw_flux:.2f}, "
-            f"corrected={corrected_flux:.2f}, "
-            f"background={background:.2f}, "
-            f"pixels={n_pixels}"
+            f"{star_name}:"
         )
 
+        print(
+            f"    X = {x:.3f}"
+        )
 
-    print()
+        print(
+            f"    Y = {y:.3f}"
+        )
+
+        print(
+            f"    Raw flux = "
+            f"{raw_flux:.2f}"
+        )
+
+        print(
+            f"    Corrected flux = "
+            f"{corrected_flux:.2f}"
+        )
+
+        print(
+            f"    Background = "
+            f"{background:.2f}"
+        )
+
+        print(
+            f"    Pixels = "
+            f"{n_pixels}"
+        )
+
+        print()
 
 
 # ============================================================
-# SAVE INDIVIDUAL PHOTOMETRY FITS FILES
+# SAVE INDIVIDUAL PHOTOMETRY FILES
 # ============================================================
 
-print("=" * 60)
-print("SAVING PHOTOMETRY")
-print("=" * 60)
+print()
+print("=" * 70)
+print("SAVING INDIVIDUAL PHOTOMETRY")
+print("=" * 70)
 
 print()
 
@@ -662,6 +1084,16 @@ for star_name in stars:
     table["IMAGE"] = results[
         star_name
     ]["image"]
+
+
+    table["X"] = results[
+        star_name
+    ]["x"]
+
+
+    table["Y"] = results[
+        star_name
+    ]["y"]
 
 
     table["RAW_FLUX"] = results[
@@ -686,7 +1118,8 @@ for star_name in stars:
 
     output_file = (
         output_folder
-        / f"{star_name}.fits"
+        /
+        f"{star_name}.fits"
     )
 
 
@@ -702,7 +1135,7 @@ for star_name in stars:
 
 
 # ============================================================
-# SAVE COMBINED PHOTOMETRY
+# SAVE COMBINED PHOTOMETRY TABLE
 # ============================================================
 
 combined_table = Table()
@@ -713,7 +1146,32 @@ combined_table["IMAGE"] = results[
 ]["image"]
 
 
+# ------------------------------------------------------------
+# Add position and flux information for every star
+# ------------------------------------------------------------
+
 for star_name in stars:
+
+    combined_table[
+        f"{star_name}_X"
+    ] = results[
+        star_name
+    ]["x"]
+
+
+    combined_table[
+        f"{star_name}_Y"
+    ] = results[
+        star_name
+    ]["y"]
+
+
+    combined_table[
+        f"{star_name}_RAW_FLUX"
+    ] = results[
+        star_name
+    ]["raw_flux"]
+
 
     combined_table[
         f"{star_name}_FLUX"
@@ -722,9 +1180,21 @@ for star_name in stars:
     ]["flux"]
 
 
+    combined_table[
+        f"{star_name}_BACKGROUND"
+    ] = results[
+        star_name
+    ]["background"]
+
+
+# ============================================================
+# SAVE COMBINED FILE
+# ============================================================
+
 combined_output = (
     output_folder
-    / "comparison_stars.fits"
+    /
+    "comparison_stars.fits"
 )
 
 
@@ -750,28 +1220,27 @@ print(
 # ============================================================
 
 print()
-
-print("=" * 60)
+print("=" * 70)
 print("PHOTOMETRY FINISHED")
-print("=" * 60)
+print("=" * 70)
 
 print()
 
-print("Output files:")
+print("Photometry files:")
 
 for star_name in stars:
 
     print(
-        f"  {star_name}.fits"
+        f"  {output_folder / f'{star_name}.fits'}"
     )
 
 print(
-    "  comparison_stars.fits"
+    f"  {combined_output}"
 )
 
 print()
 
-print("Cutout folders:")
+print("Cutouts:")
 
 for star_name in stars:
 
