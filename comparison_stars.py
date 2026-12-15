@@ -1,11 +1,12 @@
 from astropy.io import fits
 from astropy.table import Table
+from astropy.time import Time
 from pathlib import Path
 import numpy as np
 
 
 # ============================================================
-# FOLDERS
+# PATHS
 # ============================================================
 
 data_folder = Path("/mnt/c/Data")
@@ -13,45 +14,27 @@ data_folder = Path("/mnt/c/Data")
 input_folder = data_folder / "Reduced"
 output_folder = data_folder / "Photometry_Output"
 
-output_folder.mkdir(
-    parents=True,
-    exist_ok=True
-)
+output_folder.mkdir(parents=True, exist_ok=True)
 
 cutout_folder = output_folder / "Cutouts"
-
-cutout_folder.mkdir(
-    parents=True,
-    exist_ok=True
-)
+cutout_folder.mkdir(parents=True, exist_ok=True)
 
 
 # ============================================================
-# TARGET
+# SETTINGS
 # ============================================================
 
 target_name = "TOI-4791b"
-
-
-# ============================================================
-# INITIAL STAR POSITIONS
-#
-# These are approximate positions in the FIRST image.
-# The code will calculate a more precise centroid and then
-# track the stars through the remaining images.
-# ============================================================
 
 stars = {
     "TOI-4791b": {
         "x": 3170.0,
         "y": 2087.0
     },
-
     "Comparison_1": {
         "x": 4788.0,
         "y": 2489.89
     },
-
     "Comparison_2": {
         "x": 2390.56,
         "y": 1199.44
@@ -59,48 +42,24 @@ stars = {
 }
 
 
-# ============================================================
-# STAR TRACKING SETTINGS
-# ============================================================
-
-# Size of the region searched around the previous position.
-# Example: 25 means a 25 x 25 pixel search region.
+# Star tracking
 search_size = 25
-
-
-# Size of the region used for calculating the centroid.
-# This should be large enough to contain the star.
 centroid_size = 15
-
-
-# Minimum number of valid pixels required.
 minimum_pixels = 5
 
 
-# ============================================================
-# APERTURE SETTINGS
-# ============================================================
-
+# Photometry
 aperture_radius = 8.0
-
-
-# ============================================================
-# BACKGROUND SETTINGS
-# ============================================================
-
 background_inner_radius = 12.0
 background_outer_radius = 18.0
 
 
-# ============================================================
-# CUTOUT SETTINGS
-# ============================================================
-
+# Cutouts
 cutout_size = 50
 
 
 # ============================================================
-# FIND REDUCED TOI-4791b IMAGES
+# FIND INPUT IMAGES
 # ============================================================
 
 image_files = sorted(
@@ -110,301 +69,119 @@ image_files = sorted(
     and target_name in file.name
 )
 
+print()
+print("============================================================")
+print("PHOTOMETRY")
+print("============================================================")
+print()
+
+print(f"Input folder: {input_folder}")
+print(f"Output folder: {output_folder}")
+print()
+
+print(f"Found {len(image_files)} images.")
 
 if len(image_files) == 0:
-
-    raise FileNotFoundError(
-        f"No reduced FITS images containing "
-        f"{target_name} were found in:\n"
-        f"{input_folder}"
-    )
+    print("No images found.")
+    raise SystemExit
 
 
 # ============================================================
-# INFORMATION
+# RESULTS STORAGE
 # ============================================================
 
-print("=" * 70)
-print("STAR TRACKING AND APERTURE PHOTOMETRY")
-print("=" * 70)
-
-print()
-
-print(f"Target: {target_name}")
-
-print()
-
-print("Input folder:")
-print(f"  {input_folder}")
-
-print()
-
-print("Output folder:")
-print(f"  {output_folder}")
-
-print()
-
-print(
-    f"Found {len(image_files)} reduced "
-    f"{target_name} images."
-)
-
-print()
-
-print("Images:")
-
-for file in image_files:
-
-    print(
-        f"  {file.name}"
-    )
-
-print()
+results = {
+    "TOI-4791b": [],
+    "Comparison_1": [],
+    "Comparison_2": []
+}
 
 
 # ============================================================
-# INITIAL POSITIONS
+# FIND CENTROID
 # ============================================================
 
-print("-" * 70)
-print("INITIAL STAR POSITIONS")
-print("-" * 70)
-
-for star_name, position in stars.items():
-
-    print(
-        f"{star_name}: "
-        f"x={position['x']:.2f}, "
-        f"y={position['y']:.2f}"
-    )
-
-print()
-
-
-# ============================================================
-# FIND STAR CENTROID
-# ============================================================
-
-def find_centroid(
-    data,
-    x,
-    y,
-    search_size,
-    centroid_size
-):
+def find_centroid(data, x, y, search_size, centroid_size):
 
     height, width = data.shape
 
     half_search = search_size // 2
 
-    # --------------------------------------------------------
-    # Search region
-    # --------------------------------------------------------
+    x_center = int(round(x))
+    y_center = int(round(y))
 
-    x_min = max(
-        0,
-        int(round(x)) - half_search
-    )
+    x1 = max(0, x_center - half_search)
+    x2 = min(width, x_center + half_search + 1)
 
-    x_max = min(
-        width,
-        int(round(x)) + half_search + 1
-    )
+    y1 = max(0, y_center - half_search)
+    y2 = min(height, y_center + half_search + 1)
 
-    y_min = max(
-        0,
-        int(round(y)) - half_search
-    )
+    search = data[y1:y2, x1:x2]
 
-    y_max = min(
-        height,
-        int(round(y)) + half_search + 1
-    )
+    if search.size == 0:
+        return None
 
+    finite = np.isfinite(search)
 
-    search_data = data[
-        y_min:y_max,
-        x_min:x_max
-    ]
+    if not np.any(finite):
+        return None
 
+    background = np.median(search[finite])
 
-    if search_data.size == 0:
+    signal = search - background
 
-        raise ValueError(
-            "Search region is empty."
-        )
+    signal[~finite] = 0
 
-
-    # --------------------------------------------------------
-    # Remove invalid values
-    # --------------------------------------------------------
-
-    valid = np.isfinite(search_data)
-
-    if np.sum(valid) < minimum_pixels:
-
-        raise ValueError(
-            "Not enough valid pixels in search region."
-        )
-
-
-    # --------------------------------------------------------
-    # Estimate local background
-    #
-    # Use the median of the search region.
-    # --------------------------------------------------------
-
-    background = np.median(
-        search_data[valid]
-    )
-
-
-    # --------------------------------------------------------
-    # Subtract background
-    # --------------------------------------------------------
-
-    signal = (
-        search_data - background
-    )
-
-
-    signal[~valid] = 0
-
-
-    # Negative values cannot contribute to the centroid.
     signal[signal < 0] = 0
 
+    if np.sum(signal) <= 0:
+        return None
 
-    # --------------------------------------------------------
-    # Find brightest pixel
-    # --------------------------------------------------------
-
-    brightest_index = np.unravel_index(
+    brightest_y, brightest_x = np.unravel_index(
         np.argmax(signal),
         signal.shape
     )
 
-    brightest_y = (
-        y_min + brightest_index[0]
-    )
-
-    brightest_x = (
-        x_min + brightest_index[1]
-    )
-
-
-    # --------------------------------------------------------
-    # Smaller region around brightest pixel
-    # --------------------------------------------------------
+    brightest_x += x1
+    brightest_y += y1
 
     half_centroid = centroid_size // 2
 
-    cx_min = max(
-        0,
-        brightest_x - half_centroid
-    )
+    cx1 = max(0, brightest_x - half_centroid)
+    cx2 = min(width, brightest_x + half_centroid + 1)
 
-    cx_max = min(
-        width,
-        brightest_x + half_centroid + 1
-    )
+    cy1 = max(0, brightest_y - half_centroid)
+    cy2 = min(height, brightest_y + half_centroid + 1)
 
-    cy_min = max(
-        0,
-        brightest_y - half_centroid
-    )
+    region = data[cy1:cy2, cx1:cx2]
 
-    cy_max = min(
-        height,
-        brightest_y + half_centroid + 1
-    )
+    finite = np.isfinite(region)
 
+    if not np.any(finite):
+        return None
 
-    centroid_data = data[
-        cy_min:cy_max,
-        cx_min:cx_max
-    ]
+    background = np.median(region[finite])
 
+    signal = region - background
 
-    # --------------------------------------------------------
-    # Calculate local background again
-    # --------------------------------------------------------
-
-    valid = np.isfinite(
-        centroid_data
-    )
-
-    if np.sum(valid) < minimum_pixels:
-
-        raise ValueError(
-            "Not enough valid pixels around star."
-        )
-
-
-    local_background = np.median(
-        centroid_data[valid]
-    )
-
-
-    signal = (
-        centroid_data
-        - local_background
-    )
-
-    signal[~valid] = 0
-
+    signal[~finite] = 0
     signal[signal < 0] = 0
 
-
-    total_signal = np.sum(
-        signal
-    )
-
+    total_signal = np.sum(signal)
 
     if total_signal <= 0:
+        return None
 
-        raise ValueError(
-            "No positive stellar signal found."
-        )
+    yy, xx = np.indices(signal.shape)
 
+    centroid_x = np.sum(xx * signal) / total_signal + cx1
+    centroid_y = np.sum(yy * signal) / total_signal + cy1
 
-    # --------------------------------------------------------
-    # Coordinate grid
-    # --------------------------------------------------------
-
-    yy, xx = np.mgrid[
-        cy_min:cy_max,
-        cx_min:cx_max
-    ]
-
-
-    # --------------------------------------------------------
-    # Weighted centroid
-    # --------------------------------------------------------
-
-    centroid_x = (
-        np.sum(
-            xx * signal
-        )
-        / total_signal
-    )
-
-    centroid_y = (
-        np.sum(
-            yy * signal
-        )
-        / total_signal
-    )
-
-
-    return (
-        centroid_x,
-        centroid_y
-    )
+    return centroid_x, centroid_y
 
 
 # ============================================================
-# MEASURE STAR FLUX
+# MEASURE STAR
 # ============================================================
 
 def measure_star(
@@ -418,177 +195,66 @@ def measure_star(
 
     height, width = data.shape
 
+    radius = int(np.ceil(background_outer_radius))
 
-    # --------------------------------------------------------
-    # Region containing aperture + background annulus
-    # --------------------------------------------------------
+    x_center = int(round(x))
+    y_center = int(round(y))
 
-    y_min = max(
-        0,
-        int(
-            np.floor(
-                y - background_outer_radius
-            )
-        )
-    )
+    x1 = max(0, x_center - radius)
+    x2 = min(width, x_center + radius + 1)
 
-    y_max = min(
-        height,
-        int(
-            np.ceil(
-                y + background_outer_radius + 1
-            )
-        )
-    )
+    y1 = max(0, y_center - radius)
+    y2 = min(height, y_center + radius + 1)
 
-    x_min = max(
-        0,
-        int(
-            np.floor(
-                x - background_outer_radius
-            )
-        )
-    )
+    region = data[y1:y2, x1:x2]
 
-    x_max = min(
-        width,
-        int(
-            np.ceil(
-                x + background_outer_radius + 1
-            )
-        )
-    )
+    yy, xx = np.indices(region.shape)
 
+    dx = xx + x1 - x
+    dy = yy + y1 - y
 
-    # --------------------------------------------------------
-    # Coordinate grid
-    # --------------------------------------------------------
+    distance = np.sqrt(dx**2 + dy**2)
 
-    yy, xx = np.mgrid[
-        y_min:y_max,
-        x_min:x_max
-    ]
-
-
-    distances = np.sqrt(
-        (xx - x) ** 2
-        +
-        (yy - y) ** 2
-    )
-
-
-    # --------------------------------------------------------
-    # Aperture
-    # --------------------------------------------------------
-
-    aperture_mask = (
-        distances <= aperture_radius
-    )
-
-
-    # --------------------------------------------------------
-    # Background annulus
-    # --------------------------------------------------------
+    aperture_mask = distance <= aperture_radius
 
     background_mask = (
-        (distances >= background_inner_radius)
+        (distance >= background_inner_radius)
         &
-        (distances <= background_outer_radius)
+        (distance <= background_outer_radius)
     )
 
+    finite_mask = np.isfinite(region)
 
-    image_region = data[
-        y_min:y_max,
-        x_min:x_max
-    ]
+    aperture_mask &= finite_mask
+    background_mask &= finite_mask
 
+    if np.sum(aperture_mask) < minimum_pixels:
+        return None
 
-    aperture_pixels = (
-        image_region[aperture_mask]
-    )
+    if np.sum(background_mask) == 0:
+        return None
 
-    background_pixels = (
-        image_region[background_mask]
-    )
+    aperture_values = region[aperture_mask]
+    background_values = region[background_mask]
 
+    background = np.median(background_values)
 
-    # --------------------------------------------------------
-    # Remove NaN / infinite values
-    # --------------------------------------------------------
+    raw_flux = np.sum(aperture_values)
 
-    aperture_pixels = aperture_pixels[
-        np.isfinite(aperture_pixels)
-    ]
+    background_flux = background * np.sum(aperture_mask)
 
-    background_pixels = background_pixels[
-        np.isfinite(background_pixels)
-    ]
+    corrected_flux = raw_flux - background_flux
 
-
-    if len(aperture_pixels) == 0:
-
-        raise ValueError(
-            "No valid pixels inside aperture."
-        )
-
-
-    if len(background_pixels) == 0:
-
-        raise ValueError(
-            "No valid pixels inside background annulus."
-        )
-
-
-    # --------------------------------------------------------
-    # Background
-    # --------------------------------------------------------
-
-    background_median = np.median(
-        background_pixels
-    )
-
-
-    # --------------------------------------------------------
-    # Raw flux
-    # --------------------------------------------------------
-
-    raw_flux = np.sum(
-        aperture_pixels
-    )
-
-
-    # --------------------------------------------------------
-    # Background contribution
-    # --------------------------------------------------------
-
-    background_flux = (
-        background_median
-        *
-        len(aperture_pixels)
-    )
-
-
-    # --------------------------------------------------------
-    # Corrected flux
-    # --------------------------------------------------------
-
-    corrected_flux = (
-        raw_flux
-        -
-        background_flux
-    )
-
-
-    return (
-        raw_flux,
-        corrected_flux,
-        background_median,
-        len(aperture_pixels)
-    )
+    return {
+        "raw_flux": float(raw_flux),
+        "flux": float(corrected_flux),
+        "background": float(background),
+        "n_pixels": int(np.sum(aperture_mask))
+    }
 
 
 # ============================================================
-# SAVE STAR CUTOUT
+# SAVE CUTOUT
 # ============================================================
 
 def save_star_cutout(
@@ -597,622 +263,653 @@ def save_star_cutout(
     x,
     y,
     star_name,
-    filename
+    image_file
 ):
 
-    # --------------------------------------------------------
-    # Center
-    # --------------------------------------------------------
-
-    x_center = int(
-        round(x)
-    )
-
-    y_center = int(
-        round(y)
-    )
-
+    height, width = data.shape
 
     half_size = cutout_size // 2
 
+    x_center = int(round(x))
+    y_center = int(round(y))
 
-    # --------------------------------------------------------
-    # Boundaries
-    # --------------------------------------------------------
+    x1 = max(0, x_center - half_size)
+    x2 = min(width, x_center + half_size)
 
-    x_min = max(
-        0,
-        x_center - half_size
+    y1 = max(0, y_center - half_size)
+    y2 = min(height, y_center + half_size)
+
+    cutout = data[y1:y2, x1:x2]
+
+    star_folder = cutout_folder / star_name
+    star_folder.mkdir(parents=True, exist_ok=True)
+
+    base_name = image_file.stem
+
+    output_file = (
+        star_folder
+        / f"{star_name}_{base_name}_cutout.fits"
     )
 
-    x_max = min(
-        data.shape[1],
-        x_center + half_size
+    new_header = header.copy()
+
+    new_header["STARX"] = float(x)
+    new_header["STARY"] = float(y)
+    new_header["XMIN"] = int(x1)
+    new_header["YMIN"] = int(y1)
+
+    fits.writeto(
+        output_file,
+        cutout,
+        header=new_header,
+        overwrite=True
     )
 
-    y_min = max(
-        0,
-        y_center - half_size
-    )
 
-    y_max = min(
-        data.shape[0],
-        y_center + half_size
+# ============================================================
+# PROCESS IMAGES
+# ============================================================
+
+previous_positions = {
+    star_name: (
+        star_data["x"],
+        star_data["y"]
     )
+    for star_name, star_data in stars.items()
+}
+
+
+for image_number, image_file in enumerate(image_files):
+
+    print()
+    print("------------------------------------------------------------")
+    print(f"Image {image_number + 1}/{len(image_files)}")
+    print(image_file.name)
+    print("------------------------------------------------------------")
+
+    try:
+
+        with fits.open(image_file) as hdul:
+
+            data = hdul[0].data.astype(float)
+            header = hdul[0].header.copy()
+
+    except Exception as error:
+
+        print(f"ERROR opening image: {error}")
+        continue
+
+
+    if data is None or data.ndim != 2:
+
+        print("ERROR: image does not contain 2D image data.")
+        continue
 
 
     # --------------------------------------------------------
-    # Extract cutout
+    # Process each star
     # --------------------------------------------------------
 
-    cutout = data[
-        y_min:y_max,
-        x_min:x_max
+    for star_name in stars:
+
+        previous_x, previous_y = previous_positions[star_name]
+
+        print()
+        print(f"  {star_name}")
+        print(
+            f"  Previous position: "
+            f"x={previous_x:.2f}, y={previous_y:.2f}"
+        )
+
+
+        # ----------------------------------------------------
+        # Find current position
+        # ----------------------------------------------------
+
+        position = find_centroid(
+            data,
+            previous_x,
+            previous_y,
+            search_size,
+            centroid_size
+        )
+
+
+        if position is None:
+
+            print("  Could not find star.")
+
+            results[star_name].append({
+                "image": image_file.name,
+                "x": np.nan,
+                "y": np.nan,
+                "raw_flux": np.nan,
+                "flux": np.nan,
+                "background": np.nan,
+                "n_pixels": 0
+            })
+
+            continue
+
+
+        x, y = position
+
+        previous_positions[star_name] = (x, y)
+
+        print(
+            f"  Current position: "
+            f"x={x:.2f}, y={y:.2f}"
+        )
+
+
+        # ----------------------------------------------------
+        # Photometry
+        # ----------------------------------------------------
+
+        measurement = measure_star(
+            data,
+            x,
+            y,
+            aperture_radius,
+            background_inner_radius,
+            background_outer_radius
+        )
+
+
+        if measurement is None:
+
+            print("  Photometry failed.")
+
+            results[star_name].append({
+                "image": image_file.name,
+                "x": x,
+                "y": y,
+                "raw_flux": np.nan,
+                "flux": np.nan,
+                "background": np.nan,
+                "n_pixels": 0
+            })
+
+            continue
+
+
+        print(
+            f"  Raw flux:       {measurement['raw_flux']:.3f}"
+        )
+
+        print(
+            f"  Corrected flux: {measurement['flux']:.3f}"
+        )
+
+        print(
+            f"  Background:     {measurement['background']:.3f}"
+        )
+
+
+        # ----------------------------------------------------
+        # Save result
+        # ----------------------------------------------------
+
+        results[star_name].append({
+            "image": image_file.name,
+            "x": x,
+            "y": y,
+            "raw_flux": measurement["raw_flux"],
+            "flux": measurement["flux"],
+            "background": measurement["background"],
+            "n_pixels": measurement["n_pixels"]
+        })
+
+
+        # ----------------------------------------------------
+        # Save cutout
+        # ----------------------------------------------------
+
+        save_star_cutout(
+            data,
+            header,
+            x,
+            y,
+            star_name,
+            image_file
+        )
+
+
+# ============================================================
+# SAVE INDIVIDUAL FITS TABLES
+# ============================================================
+
+print()
+print("============================================================")
+print("SAVING FITS TABLES")
+print("============================================================")
+
+
+for star_name in results:
+
+    table = Table({
+        "IMAGE": [
+            row["image"]
+            for row in results[star_name]
+        ],
+
+        "X": [
+            row["x"]
+            for row in results[star_name]
+        ],
+
+        "Y": [
+            row["y"]
+            for row in results[star_name]
+        ],
+
+        "RAW_FLUX": [
+            row["raw_flux"]
+            for row in results[star_name]
+        ],
+
+        "FLUX": [
+            row["flux"]
+            for row in results[star_name]
+        ],
+
+        "BACKGROUND": [
+            row["background"]
+            for row in results[star_name]
+        ],
+
+        "N_PIXELS": [
+            row["n_pixels"]
+            for row in results[star_name]
+        ]
+    })
+
+
+    output_file = output_folder / f"{star_name}.fits"
+
+    table.write(
+        output_file,
+        format="fits",
+        overwrite=True
+    )
+
+    print(f"Saved: {output_file}")
+
+
+# ============================================================
+# CREATE COMBINED FITS TABLE
+# ============================================================
+
+combined_columns = {
+    "IMAGE": [
+        row["image"]
+        for row in results["TOI-4791b"]
+    ]
+}
+
+
+for star_name in results:
+
+    combined_columns[f"{star_name}_X"] = [
+        row["x"]
+        for row in results[star_name]
     ]
 
+    combined_columns[f"{star_name}_Y"] = [
+        row["y"]
+        for row in results[star_name]
+    ]
+
+    combined_columns[f"{star_name}_RAW_FLUX"] = [
+        row["raw_flux"]
+        for row in results[star_name]
+    ]
+
+    combined_columns[f"{star_name}_FLUX"] = [
+        row["flux"]
+        for row in results[star_name]
+    ]
+
+    combined_columns[f"{star_name}_BACKGROUND"] = [
+        row["background"]
+        for row in results[star_name]
+    ]
+
+
+combined_table = Table(combined_columns)
+
+combined_file = output_folder / "comparison_stars.fits"
+
+combined_table.write(
+    combined_file,
+    format="fits",
+    overwrite=True
+)
+
+print(f"Saved: {combined_file}")
+
+
+# ============================================================
+# CREATE ASTROIMAGEJ MEASUREMENT FILE
+# ============================================================
+
+print()
+print("============================================================")
+print("CREATING ASTROIMAGEJ MEASUREMENTS")
+print("============================================================")
+
+
+aij_file = output_folder / "AIJ_measurements.txt"
+
+
+with open(aij_file, "w") as f:
 
     # --------------------------------------------------------
     # Header
     # --------------------------------------------------------
 
-    cutout_header = header.copy()
+    f.write(
+        "IMAGE\t"
+        "JD\t"
+        "BJD_TDB\t"
+        "AIRMASS\t"
 
+        "TOI-4791b_X\t"
+        "TOI-4791b_Y\t"
+        "TOI-4791b_FLUX\t"
 
-    cutout_header["STARX"] = (
-        x,
-        "Star X position in original image"
-    )
+        "Comparison_1_X\t"
+        "Comparison_1_Y\t"
+        "Comparison_1_FLUX\t"
 
-    cutout_header["STARY"] = (
-        y,
-        "Star Y position in original image"
-    )
-
-    cutout_header["XMIN"] = (
-        x_min,
-        "X coordinate of cutout origin"
-    )
-
-    cutout_header["YMIN"] = (
-        y_min,
-        "Y coordinate of cutout origin"
+        "Comparison_2_X\t"
+        "Comparison_2_Y\t"
+        "Comparison_2_FLUX\n"
     )
 
 
     # --------------------------------------------------------
-    # Star folder
+    # One row per image
     # --------------------------------------------------------
 
-    star_folder = (
-        cutout_folder
-        / star_name
-    )
+    for image_number, image_file in enumerate(image_files):
 
-    star_folder.mkdir(
-        parents=True,
-        exist_ok=True
-    )
+        with fits.open(image_file) as hdul:
 
-
-    # --------------------------------------------------------
-    # Create unique filename
-    # --------------------------------------------------------
-
-    base_name = filename.name
-
-    if base_name.lower().endswith(".fits"):
-
-        base_name = base_name[:-5]
-
-
-    output_file = (
-        star_folder
-        /
-        f"{star_name}_{base_name}_cutout.fits"
-    )
-
-
-    # --------------------------------------------------------
-    # Save
-    # --------------------------------------------------------
-
-    fits.writeto(
-        output_file,
-        cutout,
-        header=cutout_header,
-        overwrite=True
-    )
-
-
-    print(
-        f"    Cutout saved: "
-        f"{output_file.name}"
-    )
-
-
-# ============================================================
-# RESULTS
-# ============================================================
-
-results = {
-    star_name: {
-        "image": [],
-        "x": [],
-        "y": [],
-        "raw_flux": [],
-        "flux": [],
-        "background": [],
-        "n_pixels": []
-    }
-    for star_name in stars
-}
-
-
-# ============================================================
-# CURRENT STAR POSITIONS
-# ============================================================
-
-current_positions = {
-    star_name: (
-        position["x"],
-        position["y"]
-    )
-    for star_name, position in stars.items()
-}
-
-
-# ============================================================
-# PROCESS ALL IMAGES
-# ============================================================
-
-for image_number, filename in enumerate(
-    image_files,
-    start=1
-):
-
-    print()
-    print("=" * 70)
-
-    print(
-        f"IMAGE {image_number}/{len(image_files)}"
-    )
-
-    print("=" * 70)
-
-    print(
-        filename.name
-    )
-
-    print()
-
-
-    # --------------------------------------------------------
-    # Read image
-    # --------------------------------------------------------
-
-    try:
-
-        with fits.open(filename) as hdul:
-
-            data = hdul[0].data
-            header = hdul[0].header.copy()
-
-    except Exception as error:
-
-        print(
-            f"ERROR reading image: {error}"
-        )
-
-        continue
-
-
-    if data is None:
-
-        print(
-            "ERROR: image contains no data."
-        )
-
-        continue
-
-
-    data = np.asarray(
-        data,
-        dtype=np.float64
-    )
-
-
-    # ========================================================
-    # FIND STAR POSITIONS
-    # ========================================================
-
-    print("-" * 70)
-    print("FINDING STAR POSITIONS")
-    print("-" * 70)
-
-    print()
-
-
-    for star_name in stars:
-
-        old_x, old_y = (
-            current_positions[star_name]
-        )
-
-
-        try:
-
-            new_x, new_y = find_centroid(
-                data,
-                old_x,
-                old_y,
-                search_size,
-                centroid_size
-            )
-
-
-            # ------------------------------------------------
-            # Distance moved
-            # ------------------------------------------------
-
-            movement = np.sqrt(
-                (new_x - old_x) ** 2
-                +
-                (new_y - old_y) ** 2
-            )
-
-
-            # ------------------------------------------------
-            # Update position
-            # ------------------------------------------------
-
-            current_positions[star_name] = (
-                new_x,
-                new_y
-            )
-
-
-            print(
-                f"{star_name}:"
-            )
-
-            print(
-                f"    Previous: "
-                f"x={old_x:.3f}, "
-                f"y={old_y:.3f}"
-            )
-
-            print(
-                f"    New:      "
-                f"x={new_x:.3f}, "
-                f"y={new_y:.3f}"
-            )
-
-            print(
-                f"    Movement: "
-                f"{movement:.3f} pixels"
-            )
-
-
-        except Exception as error:
-
-            print(
-                f"    ERROR tracking "
-                f"{star_name}: {error}"
-            )
-
-            continue
-
-
-    print()
-
-
-    # ========================================================
-    # SAVE CUTOUTS
-    # ========================================================
-
-    print("-" * 70)
-    print("SAVING STAR CUTOUTS")
-    print("-" * 70)
-
-    print()
-
-
-    for star_name in stars:
-
-        x, y = (
-            current_positions[star_name]
-        )
-
-
-        try:
-
-            save_star_cutout(
-                data,
-                header,
-                x,
-                y,
-                star_name,
-                filename
-            )
-
-        except Exception as error:
-
-            print(
-                f"    ERROR saving "
-                f"{star_name} cutout: "
-                f"{error}"
-            )
-
-
-    print()
-
-
-    # ========================================================
-    # MEASURE FLUX
-    # ========================================================
-
-    print("-" * 70)
-    print("MEASURING STAR FLUX")
-    print("-" * 70)
-
-    print()
-
-
-    for star_name in stars:
-
-        x, y = (
-            current_positions[star_name]
-        )
-
-
-        try:
-
-            (
-                raw_flux,
-                corrected_flux,
-                background,
-                n_pixels
-            ) = measure_star(
-                data,
-                x,
-                y,
-                aperture_radius,
-                background_inner_radius,
-                background_outer_radius
-            )
-
-
-        except Exception as error:
-
-            print(
-                f"    ERROR measuring "
-                f"{star_name}: {error}"
-            )
-
-            continue
+            header = hdul[0].header
 
 
         # ----------------------------------------------------
-        # Save results
+        # Observation time
         # ----------------------------------------------------
 
-        results[star_name]["image"].append(
-            filename.name
-        )
+        date_obs = header.get("DATE-OBS")
 
-        results[star_name]["x"].append(
-            x
-        )
+        jd = np.nan
+        bjd_tdb = np.nan
 
-        results[star_name]["y"].append(
-            y
-        )
+        if date_obs is not None:
 
-        results[star_name]["raw_flux"].append(
-            raw_flux
-        )
+            try:
 
-        results[star_name]["flux"].append(
-            corrected_flux
-        )
+                time = Time(
+                    date_obs,
+                    format="isot",
+                    scale="utc"
+                )
 
-        results[star_name]["background"].append(
-            background
-        )
+                jd = time.jd
+                bjd_tdb = time.tdb.jd
 
-        results[star_name]["n_pixels"].append(
-            n_pixels
-        )
+            except Exception:
+
+                try:
+
+                    time = Time(
+                        date_obs,
+                        format="fits",
+                        scale="utc"
+                    )
+
+                    jd = time.jd
+                    bjd_tdb = time.tdb.jd
+
+                except Exception:
+
+                    pass
 
 
         # ----------------------------------------------------
-        # Print measurements
+        # Airmass
         # ----------------------------------------------------
 
-        print(
-            f"{star_name}:"
+        airmass = header.get("AIRMASS", np.nan)
+
+
+        # ----------------------------------------------------
+        # Measurements
+        # ----------------------------------------------------
+
+        values = [
+            image_file.name,
+            jd,
+            bjd_tdb,
+            airmass
+        ]
+
+
+        for star_name in [
+            "TOI-4791b",
+            "Comparison_1",
+            "Comparison_2"
+        ]:
+
+            row = results[star_name][image_number]
+
+            values.extend([
+                row["x"],
+                row["y"],
+                row["flux"]
+            ])
+
+
+        # ----------------------------------------------------
+        # Write row
+        # ----------------------------------------------------
+
+        formatted_values = []
+
+        for value in values:
+
+            if isinstance(value, str):
+
+                formatted_values.append(value)
+
+            elif value is None:
+
+                formatted_values.append("NaN")
+
+            else:
+
+                try:
+
+                    if np.isfinite(value):
+
+                        formatted_values.append(
+                            f"{value:.8f}"
+                        )
+
+                    else:
+
+                        formatted_values.append("NaN")
+
+                except (TypeError, ValueError):
+
+                    formatted_values.append(str(value))
+
+
+        f.write(
+            "\t".join(formatted_values)
+            + "\n"
         )
-
-        print(
-            f"    X = {x:.3f}"
-        )
-
-        print(
-            f"    Y = {y:.3f}"
-        )
-
-        print(
-            f"    Raw flux = "
-            f"{raw_flux:.2f}"
-        )
-
-        print(
-            f"    Corrected flux = "
-            f"{corrected_flux:.2f}"
-        )
-
-        print(
-            f"    Background = "
-            f"{background:.2f}"
-        )
-
-        print(
-            f"    Pixels = "
-            f"{n_pixels}"
-        )
-
-        print()
-
-
-# ============================================================
-# SAVE INDIVIDUAL PHOTOMETRY FILES
-# ============================================================
-
-print()
-print("=" * 70)
-print("SAVING INDIVIDUAL PHOTOMETRY")
-print("=" * 70)
-
-print()
-
-
-for star_name in stars:
-
-    table = Table()
-
-
-    table["IMAGE"] = results[
-        star_name
-    ]["image"]
-
-
-    table["X"] = results[
-        star_name
-    ]["x"]
-
-
-    table["Y"] = results[
-        star_name
-    ]["y"]
-
-
-    table["RAW_FLUX"] = results[
-        star_name
-    ]["raw_flux"]
-
-
-    table["FLUX"] = results[
-        star_name
-    ]["flux"]
-
-
-    table["BACKGROUND"] = results[
-        star_name
-    ]["background"]
-
-
-    table["N_PIXELS"] = results[
-        star_name
-    ]["n_pixels"]
-
-
-    output_file = (
-        output_folder
-        /
-        f"{star_name}.fits"
-    )
-
-
-    table.write(
-        output_file,
-        overwrite=True
-    )
-
-
-    print(
-        f"Saved: {output_file}"
-    )
-
-
-# ============================================================
-# SAVE COMBINED PHOTOMETRY TABLE
-# ============================================================
-
-combined_table = Table()
-
-
-combined_table["IMAGE"] = results[
-    "TOI-4791b"
-]["image"]
-
-
-# ------------------------------------------------------------
-# Add position and flux information for every star
-# ------------------------------------------------------------
-
-for star_name in stars:
-
-    combined_table[
-        f"{star_name}_X"
-    ] = results[
-        star_name
-    ]["x"]
-
-
-    combined_table[
-        f"{star_name}_Y"
-    ] = results[
-        star_name
-    ]["y"]
-
-
-    combined_table[
-        f"{star_name}_RAW_FLUX"
-    ] = results[
-        star_name
-    ]["raw_flux"]
-
-
-    combined_table[
-        f"{star_name}_FLUX"
-    ] = results[
-        star_name
-    ]["flux"]
-
-
-    combined_table[
-        f"{star_name}_BACKGROUND"
-    ] = results[
-        star_name
-    ]["background"]
-
-
-# ============================================================
-# SAVE COMBINED FILE
-# ============================================================
-
-combined_output = (
-    output_folder
-    /
-    "comparison_stars.fits"
-)
-
-
-combined_table.write(
-    combined_output,
-    overwrite=True
-)
 
 
 print()
+print(f"AIJ measurement file saved:")
+print(f"  {aij_file}")
 
-print(
-    "Saved combined table:"
-)
 
-print(
-    f"  {combined_output}"
-)
+# ============================================================
+# CREATE SIMPLE RELATIVE-FLUX FILE
+# ============================================================
+
+print()
+print("============================================================")
+print("CREATING RELATIVE FLUX")
+print("============================================================")
+
+
+relative_file = output_folder / "AIJ_relative_flux.txt"
+
+
+with open(relative_file, "w") as f:
+
+    f.write(
+        "IMAGE\t"
+        "JD\t"
+        "BJD_TDB\t"
+        "TOI_FLUX\t"
+        "COMPARISON_FLUX\t"
+        "RELATIVE_FLUX\n"
+    )
+
+
+    for image_number, image_file in enumerate(image_files):
+
+        with fits.open(image_file) as hdul:
+
+            header = hdul[0].header
+
+
+        date_obs = header.get("DATE-OBS")
+
+        jd = np.nan
+        bjd_tdb = np.nan
+
+        if date_obs is not None:
+
+            try:
+
+                time = Time(
+                    date_obs,
+                    format="isot",
+                    scale="utc"
+                )
+
+                jd = time.jd
+                bjd_tdb = time.tdb.jd
+
+            except Exception:
+
+                try:
+
+                    time = Time(
+                        date_obs,
+                        format="fits",
+                        scale="utc"
+                    )
+
+                    jd = time.jd
+                    bjd_tdb = time.tdb.jd
+
+                except Exception:
+
+                    pass
+
+
+        target_flux = results["TOI-4791b"][image_number]["flux"]
+
+        comparison_1_flux = results["Comparison_1"][
+            image_number
+        ]["flux"]
+
+        comparison_2_flux = results["Comparison_2"][
+            image_number
+        ]["flux"]
+
+
+        comparison_flux = (
+            comparison_1_flux
+            +
+            comparison_2_flux
+        )
+
+
+        if (
+            np.isfinite(target_flux)
+            and np.isfinite(comparison_flux)
+            and comparison_flux != 0
+        ):
+
+            relative_flux = (
+                target_flux / comparison_flux
+            )
+
+        else:
+
+            relative_flux = np.nan
+
+
+        values = [
+            image_file.name,
+            jd,
+            bjd_tdb,
+            target_flux,
+            comparison_flux,
+            relative_flux
+        ]
+
+
+        formatted_values = []
+
+        for value in values:
+
+            if isinstance(value, str):
+
+                formatted_values.append(value)
+
+            elif value is None:
+
+                formatted_values.append("NaN")
+
+            else:
+
+                try:
+
+                    if np.isfinite(value):
+
+                        formatted_values.append(
+                            f"{value:.10f}"
+                        )
+
+                    else:
+
+                        formatted_values.append("NaN")
+
+                except (TypeError, ValueError):
+
+                    formatted_values.append(str(value))
+
+
+        f.write(
+            "\t".join(formatted_values)
+            + "\n"
+        )
+
+
+print()
+print(f"Relative flux file saved:")
+print(f"  {relative_file}")
 
 
 # ============================================================
@@ -1220,32 +917,19 @@ print(
 # ============================================================
 
 print()
-print("=" * 70)
-print("PHOTOMETRY FINISHED")
-print("=" * 70)
-
+print("============================================================")
+print("DONE")
+print("============================================================")
 print()
-
-print("Photometry files:")
-
-for star_name in stars:
-
-    print(
-        f"  {output_folder / f'{star_name}.fits'}"
-    )
-
-print(
-    f"  {combined_output}"
-)
-
+print("Output files:")
 print()
-
-print("Cutouts:")
-
-for star_name in stars:
-
-    print(
-        f"  {cutout_folder / star_name}"
-    )
-
+print(f"  {output_folder / 'TOI-4791b.fits'}")
+print(f"  {output_folder / 'Comparison_1.fits'}")
+print(f"  {output_folder / 'Comparison_2.fits'}")
+print(f"  {combined_file}")
+print(f"  {aij_file}")
+print(f"  {relative_file}")
+print()
+print(f"Cutouts:")
+print(f"  {cutout_folder}")
 print()
