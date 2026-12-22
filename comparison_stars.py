@@ -3,6 +3,13 @@ from pathlib import Path
 import numpy as np
 import csv
 
+# SPECIAL PHOTOMETRY PACKAGE
+from photutils.aperture import (
+    CircularAperture,
+    CircularAnnulus,
+    aperture_photometry
+)
+
 
 # ============================================================
 # SETTINGS
@@ -50,6 +57,7 @@ def find_centroid(data, x, y):
     y1, y2 = max(0, y0 - hs), min(h, y0 + hs + 1)
 
     search = data[y1:y2, x1:x2]
+
     values = search[np.isfinite(search)]
 
     if values.size == 0:
@@ -58,7 +66,11 @@ def find_centroid(data, x, y):
     signal = np.nan_to_num(search - np.median(values))
     signal[signal < 0] = 0
 
-    py, px = np.unravel_index(np.argmax(signal), signal.shape)
+    py, px = np.unravel_index(
+        np.argmax(signal),
+        signal.shape
+    )
+
     px += x1
     py += y1
 
@@ -68,12 +80,16 @@ def find_centroid(data, x, y):
     y1, y2 = max(0, py - hc), min(h, py + hc + 1)
 
     region = data[y1:y2, x1:x2]
+
     values = region[np.isfinite(region)]
 
     if values.size == 0:
         return x, y
 
-    weights = np.nan_to_num(region - np.median(values))
+    weights = np.nan_to_num(
+        region - np.median(values)
+    )
+
     weights[weights < 0] = 0
 
     total = weights.sum()
@@ -83,76 +99,125 @@ def find_centroid(data, x, y):
 
     yy, xx = np.indices(weights.shape)
 
-    cx = ((xx + x1) * weights).sum() / total
-    cy = ((yy + y1) * weights).sum() / total
+    cx = (
+        ((xx + x1) * weights).sum()
+        / total
+    )
+
+    cy = (
+        ((yy + y1) * weights).sum()
+        / total
+    )
 
     return cx, cy
 
 
 # ============================================================
-# APERTURE PHOTOMETRY
+# APERTURE PHOTOMETRY USING PHOTUTILS
 # ============================================================
 
 def measure_star(data, x, y):
 
-    r = int(np.ceil(background_outer))
+    position = [(x, y)]
 
-    h, w = data.shape
-    x0, y0 = int(round(x)), int(round(y))
-
-    x1, x2 = max(0, x0 - r), min(w, x0 + r + 1)
-    y1, y2 = max(0, y0 - r), min(h, y0 + r + 1)
-
-    region = data[y1:y2, x1:x2]
-
-    yy, xx = np.indices(region.shape)
-
-    distance = np.sqrt(
-        (xx + x1 - x) ** 2 +
-        (yy + y1 - y) ** 2
+    # Source aperture
+    aperture = CircularAperture(
+        position,
+        r=aperture_radius
     )
 
-    aperture = distance <= aperture_radius
-
-    background = (
-        (distance >= background_inner) &
-        (distance <= background_outer)
+    # Background annulus
+    annulus = CircularAnnulus(
+        position,
+        r_in=background_inner,
+        r_out=background_outer
     )
 
-    source = region[aperture]
-    sky = region[background]
+    # Perform aperture photometry
+    phot_table = aperture_photometry(
+        data,
+        aperture
+    )
 
-    source = source[np.isfinite(source)]
-    sky = sky[np.isfinite(sky)]
+    # Measure background pixels
+    annulus_masks = annulus.to_mask(
+        method="center"
+    )
 
-    if len(source) == 0 or len(sky) == 0:
+    mask = annulus_masks[0]
+
+    annulus_data = mask.multiply(data)
+
+    annulus_data_1d = annulus_data[
+        mask.data > 0
+    ]
+
+    annulus_data_1d = annulus_data_1d[
+        np.isfinite(annulus_data_1d)
+    ]
+
+    if len(annulus_data_1d) == 0:
         return np.nan
 
-    return source.sum() - np.median(sky) * len(source)
+    # Median sky background
+    sky_median = np.median(
+        annulus_data_1d
+    )
+
+    # Raw aperture sum
+    aperture_sum = phot_table[
+        "aperture_sum"
+    ][0]
+
+    # Number of pixels in aperture
+    aperture_area = aperture.area
+
+    # Background-corrected flux
+    flux = (
+        aperture_sum
+        - sky_median * aperture_area
+    )
+
+    return float(flux)
 
 
 # ============================================================
 # SAVE CUTOUT
 # ============================================================
 
-def save_cutout(data, header, x, y, star_name, filename):
+def save_cutout(
+    data,
+    header,
+    x,
+    y,
+    star_name,
+    filename
+):
 
     h, w = data.shape
     half = cutout_size // 2
 
-    x0, y0 = int(round(x)), int(round(y))
+    x0 = int(round(x))
+    y0 = int(round(y))
 
-    x1, x2 = max(0, x0 - half), min(w, x0 + half)
-    y1, y2 = max(0, y0 - half), min(h, y0 + half)
+    x1 = max(0, x0 - half)
+    x2 = min(w, x0 + half)
+
+    y1 = max(0, y0 - half)
+    y2 = min(h, y0 + half)
 
     cutout = data[y1:y2, x1:x2]
 
     folder = cutout_folder / star_name
     folder.mkdir(exist_ok=True)
 
-    output = folder / f"{Path(filename).stem}_cutout.fits"
+    output = (
+        folder
+        / f"{Path(filename).stem}_cutout.fits"
+    )
 
     header = header.copy()
+
     header["STARX"] = float(x)
     header["STARY"] = float(y)
 
@@ -169,16 +234,21 @@ def save_cutout(data, header, x, y, star_name, filename):
 # ============================================================
 
 files = sorted(
-    f for f in input_folder.glob("*.fits")
+    f
+    for f in input_folder.glob("*.fits")
     if target_name in f.name
 )
 
 if not files:
-    raise RuntimeError(f"No {target_name} FITS files found.")
+    raise RuntimeError(
+        f"No {target_name} FITS files found."
+    )
 
 positions = stars.copy()
 
-print(f"\nFound {len(files)} images\n")
+print(
+    f"\nFound {len(files)} images\n"
+)
 
 
 # ============================================================
@@ -189,15 +259,23 @@ results = []
 
 for number, image in enumerate(files, 1):
 
-    print(f"[{number}/{len(files)}] {image.name}")
+    print(
+        f"[{number}/{len(files)}] "
+        f"{image.name}"
+    )
 
     with fits.open(image) as hdul:
+
         data = hdul[0].data.astype(float)
         header = hdul[0].header.copy()
 
     fluxes = {}
 
     for name, (old_x, old_y) in positions.items():
+
+        # ----------------------------------------------------
+        # FIND NEW STAR POSITION
+        # ----------------------------------------------------
 
         new_x, new_y = find_centroid(
             data,
@@ -228,13 +306,24 @@ for number, image in enumerate(files, 1):
                 f"shift={shift:.2f}px"
             )
 
-        positions[name] = (new_x, new_y)
+        positions[name] = (
+            new_x,
+            new_y
+        )
+
+        # ----------------------------------------------------
+        # PHOTUTILS PHOTOMETRY
+        # ----------------------------------------------------
 
         fluxes[name] = measure_star(
             data,
             new_x,
             new_y
         )
+
+        # ----------------------------------------------------
+        # SAVE CUTOUT
+        # ----------------------------------------------------
 
         save_cutout(
             data,
@@ -245,17 +334,25 @@ for number, image in enumerate(files, 1):
             image.name
         )
 
-    # --------------------------------------------------------
+    # ========================================================
     # FLUX COMPARISON
-    # --------------------------------------------------------
+    # ========================================================
 
-    target_flux = fluxes["TOI-4791b"]
-    comparison_1_flux = fluxes["Comparison_1"]
-    comparison_2_flux = fluxes["Comparison_2"]
+    target_flux = fluxes[
+        "TOI-4791b"
+    ]
+
+    comparison_1_flux = fluxes[
+        "Comparison_1"
+    ]
+
+    comparison_2_flux = fluxes[
+        "Comparison_2"
+    ]
 
     comparison_sum = (
-        comparison_1_flux +
-        comparison_2_flux
+        comparison_1_flux
+        + comparison_2_flux
     )
 
     if (
@@ -264,37 +361,54 @@ for number, image in enumerate(files, 1):
         and np.isfinite(comparison_2_flux)
         and comparison_sum > 0
     ):
-        relative_flux = target_flux / comparison_sum
+
+        relative_flux = (
+            target_flux
+            / comparison_sum
+        )
+
     else:
+
         relative_flux = np.nan
 
     print(
-        f"  Target flux:       {target_flux:.3f}"
+        f"  Target flux:       "
+        f"{target_flux:.3f}"
     )
 
     print(
-        f"  Comparison 1:      {comparison_1_flux:.3f}"
+        f"  Comparison 1:      "
+        f"{comparison_1_flux:.3f}"
     )
 
     print(
-        f"  Comparison 2:      {comparison_2_flux:.3f}"
+        f"  Comparison 2:      "
+        f"{comparison_2_flux:.3f}"
     )
 
     print(
-        f"  Comparison sum:    {comparison_sum:.3f}"
+        f"  Comparison sum:    "
+        f"{comparison_sum:.3f}"
     )
 
     print(
-        f"  Relative flux:     {relative_flux:.6f}\n"
+        f"  Relative flux:     "
+        f"{relative_flux:.6f}\n"
     )
 
-    # --------------------------------------------------------
+    # ========================================================
     # SAVE RESULT IN MEMORY
-    # --------------------------------------------------------
+    # ========================================================
 
     results.append([
         image.name,
-        header.get("JD", header.get("JD_UTC", np.nan)),
+        header.get(
+            "JD",
+            header.get(
+                "JD_UTC",
+                np.nan
+            )
+        ),
         target_flux,
         comparison_1_flux,
         comparison_2_flux,
@@ -307,9 +421,16 @@ for number, image in enumerate(files, 1):
 # SAVE FLUXES
 # ============================================================
 
-flux_file = output_folder / "star_fluxes.csv"
+flux_file = (
+    output_folder
+    / "star_fluxes.csv"
+)
 
-with open(flux_file, "w", newline="") as file:
+with open(
+    flux_file,
+    "w",
+    newline=""
+) as file:
 
     writer = csv.writer(file)
 
@@ -334,8 +455,14 @@ print("=" * 60)
 print("FINISHED")
 print("=" * 60)
 
-print(f"\nFluxes saved to:")
+print(
+    "\nFluxes saved to:"
+)
+
 print(flux_file)
 
-print(f"\nCutouts saved to:")
+print(
+    "\nCutouts saved to:"
+)
+
 print(cutout_folder)
